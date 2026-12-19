@@ -16,9 +16,9 @@ import csv
 import time
 import math
 import statistics
-import datetime
 import os
-import re
+import run_number
+from run_number import next_run_number
 
 from anc350_linux import ANC350
 
@@ -147,25 +147,25 @@ def setup_piezo(atc, axes=AXES, voltage=DEFAULT_STEP_VOLTAGE, frequency=DEFAULT_
     set_step_frequency(atc, axis, frequency)
   return get_drive_settings(atc)
 
-def next_run_number(data_root="./data"):
-  """vna_tools.next_run_number と同じ規則で次の通し Run 番号を返す
-  (vna_tools を import すると VNA 用の ResourceManager が作られるので複製している)"""
-  nums = [int(m.group(1)) for _, _, files in os.walk(data_root) for f in files
-          if (m := re.match(r"Run(\d+)_", f))]
-  return max(nums, default=0) + 1
-
 def measure_and_save(atc, suffix_arg="data", output_dir=None, run_num=None,
                      num_measurements=10, interval=0.1):
   """全軸の位置を num_measurements 回読み、平均と生データを CSV に保存する
 
   保存先・Run 番号の扱いは vna_tools.measure_and_save と同じ
-  (省略時は ./data/YYYYMMDD/RunXXX/、生データは raw_data/ 以下)。
-  VNA の測定と同じ Run にまとめるときは同じ output_dir, run_num を渡す。
+  (省略時はコードの場所の data/YYYYMMDD/RunXXXXXX/、生データは raw_data/ 以下)。
+  VNA と同じ Run にまとめるときは同じ run_num を渡す。
+  output_dir の相対パスはこのコードの場所を基準とする。
 
   Returns
   -------
   means : 各軸の平均位置 [m] のリスト
   """
+  run_num, run_dir = run_number.get_run_directory(run_num)
+  if output_dir is None:
+    output_dir = run_dir
+  elif not os.path.isabs(output_dir):
+    output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), output_dir)
+
   samples = []   # (経過時間 [s], [pos0, pos1, pos2])
   t0 = time.time()
   for m in range(num_measurements):
@@ -179,38 +179,25 @@ def measure_and_save(atc, suffix_arg="data", output_dir=None, run_num=None,
   stdevs = [statistics.stdev(s[1][ax] for s in samples) if num_measurements > 1 else 0.0
             for ax in AXES]
 
-  # --- CSV書き出し ---
-  now_dt = datetime.datetime.now()
-  now_str = now_dt.strftime("%H%M%S")
-  date_dir = now_dt.strftime("%Y%m%d")
+  # --- CSV書き出し（既存ファイルは上書きしない）---
+  with run_number.open_measurement_files(output_dir, run_num, suffix_arg, kind="piezo") as files:
+    summary_filename, summary_file, raw_filename, raw_file = files
+    with summary_file as f:
+      writer = csv.writer(f)
+      writer.writerow(['Axis', 'Name', 'Position_Mean [m]', 'Position_Err [m]', 'N',
+                       'Step_Voltage [V]', 'Step_Frequency [Hz]', 'Offset [V]', 'Status'])
+      for ax in AXES:
+        writer.writerow([ax, AXIS_NAMES[ax], means[ax], stdevs[ax], num_measurements,
+                         drive['voltage'][ax], drive['frequency'][ax], drive['offset'][ax],
+                         "|".join(drive['status'][ax])])
+    print(f"Piezo summary saved to: {summary_filename}")
 
-  if run_num is None:
-    run_num = next_run_number()
-  run_str = f"Run{run_num:03d}"
-
-  if output_dir is None:
-    output_dir = f"./data/{date_dir}/{run_str}"
-  raw_dir = f"{output_dir}/raw_data"
-  os.makedirs(raw_dir, exist_ok=True)
-
-  summary_filename = f"{output_dir}/{run_str}_{now_str}_piezo_{suffix_arg}.csv"
-  with open(summary_filename, 'w', newline='') as f:
-    writer = csv.writer(f)
-    writer.writerow(['Axis', 'Name', 'Position_Mean [m]', 'Position_Err [m]', 'N',
-                     'Step_Voltage [V]', 'Step_Frequency [Hz]', 'Offset [V]', 'Status'])
-    for ax in AXES:
-      writer.writerow([ax, AXIS_NAMES[ax], means[ax], stdevs[ax], num_measurements,
-                       drive['voltage'][ax], drive['frequency'][ax], drive['offset'][ax],
-                       "|".join(drive['status'][ax])])
-  print(f"Piezo summary saved to: {summary_filename}")
-
-  raw_filename = f"{raw_dir}/{run_str}_{now_str}_piezo_raw_{suffix_arg}.csv"
-  with open(raw_filename, 'w', newline='') as f:
-    writer = csv.writer(f)
-    writer.writerow(['Measurement_Count', 'Elapsed [s]'] +
-                    [f'Axis{ax}_{AXIS_NAMES[ax]} [m]' for ax in AXES])
-    for m_idx, (t, pos) in enumerate(samples):
-      writer.writerow([m_idx + 1, f"{t:.3f}"] + pos)
+    with raw_file as f:
+      writer = csv.writer(f)
+      writer.writerow(['Measurement_Count', 'Elapsed [s]'] +
+                      [f'Axis{ax}_{AXIS_NAMES[ax]} [m]' for ax in AXES])
+      for m_idx, (t, pos) in enumerate(samples):
+        writer.writerow([m_idx + 1, f"{t:.3f}"] + pos)
   print(f"Piezo raw data saved to: {raw_filename}")
 
   for ax in AXES:

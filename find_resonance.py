@@ -1,4 +1,4 @@
-# fit_vna_min.py
+# find_resonance.py
 #
 # VNA resonance analysis
 #
@@ -9,9 +9,6 @@ import os
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-
-# Target frequency [GHz]
-TARGET_FREQ = {"110": 1.906, "210": 2.556,}
 
 # Measurement modes
 BANDS = {"110": ["110_Wide", "110_Narrow"], "210": ["210_Wide", "210_Narrow"]}
@@ -26,12 +23,12 @@ def find_resonance(freq, amp):
     return idx, f0, amp_min
 
 # Main
-def analyze(csv_path):
+def analyze(csv_path, fig_dir="figures"):
     if not os.path.exists(csv_path):
         raise FileNotFoundError(csv_path)
 
     csv_name = os.path.splitext(os.path.basename(csv_path))[0]
-    save_dir = f"figures/{csv_name}"
+    save_dir = f"{fig_dir}/{csv_name}"
 
     os.makedirs(save_dir, exist_ok=True)
 
@@ -62,10 +59,8 @@ def analyze(csv_path):
 
                 # Resonance search
                 if (param_name == "S11" and "Narrow" in mode):
-                    idx, f0, amp_min = find_resonance(freq, amp)
-                    target = TARGET_FREQ[band]
-                    delta = (f0 - target) * 1000
-                    results[mode] = {"Target": target, "f0": f0, "Delta": delta}
+                    _, f0, amp_min = find_resonance(freq, amp)
+                    results[mode] = {"f0": f0, "amp_min": amp_min}
 
                     # 最小点を赤丸で表示
                     ax.plot(f0, amp_min, "ro", markersize=8, label="Minimum")
@@ -73,7 +68,8 @@ def analyze(csv_path):
                     # 縦線
                     ax.axvline(f0, color="red", linestyle="--", alpha=0.7)
 
-                    text = (f"$f_0$ = {f0:.6f} GHz\n"  f"$\\Delta f$ = {delta:+.3f} MHz")
+                    text = (f"$f_0$ = {f0:.6f} GHz\n"
+                            f"Minimum |S11| = {amp_min:.6f}")
 
                     ax.text(
 
@@ -116,9 +112,8 @@ def analyze(csv_path):
 
     for mode, result in results.items():
         print("\n" + mode)
-        print(f"Target Frequency : " f"{result['Target']:.6f} GHz")
         print(f"Resonance f0     : " f"{result['f0']:.6f} GHz")
-        print(f"Difference       : " f"{result['Delta']:+.3f} MHz")
+        print(f"Minimum |S11|    : {result['amp_min']:.6f}")
     print("\nSaved figures:")
     print(save_dir)
 

@@ -1,30 +1,33 @@
 import pyvisa
-import sys
+import argparse
 import vna_tools
 
+
 def main():
+  parser = argparse.ArgumentParser(description="VNAを10回測定してCSVに保存する")
+  parser.add_argument("suffix", nargs="?", default="data", help="ファイル名の末尾")
+  parser.add_argument("--setup", action="store_true", help="設定済みでもVNAを再設定する")
+  parser.add_argument("--scale", type=str.lower, choices=("linear", "db", "swr"),
+                      default=None, help="VNAの表示形式（設定済みなら表示のみ変更）")
+  args = parser.parse_args()
   rm = pyvisa.ResourceManager('@py')
-  resource_string = 'TCPIP0::192.168.12.4::inst0::INSTR'
-
-  # 1. 接続
+  znb = None
   try:
-    znb = vna_tools.get_vna_resource(rm, resource_string)
-  except Exception as e:
-    print("Connection Failed:", e)
-    return
+    try:
+      znb = vna_tools.get_vna_resource(rm, vna_tools.VNA_RESOURCE)
+    except Exception as e:
+      print("Connection Failed:", e)
+      return
+    if args.setup or not vna_tools.is_setup(znb):
+      vna_tools.setup_vna(znb, scale=args.scale or "linear")
+    else:
+      print("VNAは設定済みなのでsetupを省略します（再設定は --setup）")
+      if args.scale is not None:
+        vna_tools.set_display_scale(znb, args.scale)
+    vna_tools.measure_and_save(znb, args.suffix)
+  finally:
+    vna_tools.disconnect_vna(znb, rm)
 
-  # 2. セットアップ実行
-  vna_tools.setup_vna(znb)
-
-  # コマンドライン引数（ファイル名の末尾）を取得
-  suffix_arg = sys.argv[1] if len(sys.argv) > 1 else "data"
-
-  # 3. 測定と保存の実行
-  vna_tools.measure_and_save(znb, suffix_arg)
-
-  # 4. 終了処理
-  znb.close()
-  rm.close()
 
 if __name__ == "__main__":
   main()

@@ -81,7 +81,7 @@ class FrequencyCommandProducer:
         self.producer.flush()
         self.producer.close()
 
-# 単体テスト
+# 単独実行（実際にKafkaへ送信）
 if __name__ == "__main__":
     producer = FrequencyCommandProducer()
 

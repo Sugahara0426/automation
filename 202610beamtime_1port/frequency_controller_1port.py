@@ -1,5 +1,8 @@
 # 1port専用版: RF入力はTM110側固定。測定モード・piezo軸・周波数範囲は従来どおり。
 import json
+import argparse
+from functools import partial
+import run_number
 import csv
 import os
 import requests
@@ -25,7 +28,7 @@ os.chdir(BASE_DIR)
 # Kafka / VNA設定
 KAFKA_SERVER = "10.105.52.103:9092"
 KAFKA_TOPIC = "frequency_control"
-VNA_RESOURCE = 'TCPIP0::192.168.12.4::inst0::INSTR'
+VNA_RESOURCE = vna_tools.VNA_RESOURCE
 
 # Slack設定
 SLACK_BOT_TOKEN = ""
@@ -148,7 +151,7 @@ def check_target_range(mode, target_frequency):
     return False
 
 # VNAデータ保存 + PNG保存
-def save_vna_data(znb, mode, target_frequency, tuning_index, current_frequency):
+def save_vna_data(znb, mode, target_frequency, tuning_index, current_frequency, run_num=None):
     # VNAを10回測定してCSVへ保存し、
     # Narrow S11の平均カーブから
     # 共鳴周波数を求めてPNGを保存する。
@@ -165,7 +168,7 @@ def save_vna_data(znb, mode, target_frequency, tuning_index, current_frequency):
     print(f'Suffix : {suffix}')
 
     # 10回VNA測定 + CSV保存
-    summary_filename = vna_tools.measure_and_save(znb, suffix_arg=suffix)
+    summary_filename = vna_tools.measure_and_save(znb, suffix_arg=suffix, run_num=run_num)
 
     print('VNA data saved.')
 
@@ -262,9 +265,12 @@ def save_vna_data(znb, mode, target_frequency, tuning_index, current_frequency):
     image_suffix = "_final.png" if is_final else ".png"
     image_filename = os.path.splitext(summary_filename)[0] + image_suffix
 
-    plt.savefig(image_filename, dpi=150)
-
-    plt.close()
+    # CSVと対応する名前を維持し、PNGも既存ファイルを上書きしない。
+    try:
+        with open(image_filename, "xb") as image_file:
+            plt.savefig(image_file, format="png", dpi=150)
+    finally:
+        plt.close()
 
     print(f'VNA plot saved to: {image_filename}')
 
@@ -272,7 +278,7 @@ def save_vna_data(znb, mode, target_frequency, tuning_index, current_frequency):
     return resonance_frequency
 
 # Controller本体
-def run_controller(atc):
+def run_controller(atc, force_setup=False, scale=None):
     print('\n======================================')
     print('Frequency Controller')
     print('======================================')
@@ -281,26 +287,32 @@ def run_controller(atc):
     print('\nConnecting to VNA...')
 
     rm = pyvisa.ResourceManager('@py')
-    znb = vna_tools.get_vna_resource(rm, VNA_RESOURCE)
-
-    print('Setting up VNA...')
-
-    vna_tools.setup_vna(znb)
-
-    print('VNA setup completed.')
-
-    # Kafka接続
-    print('\nConnecting to Kafka...')
-
-    consumer = create_consumer()
-
-    print('Kafka connected.')
-    print(f'Server : {KAFKA_SERVER}')
-    print(f'Topic  : {KAFKA_TOPIC}')
-    print('\nWaiting for frequency command...')
-
-    # Kafka常駐
+    znb = None
+    consumer = None
     try:
+        znb = vna_tools.get_vna_resource(rm, VNA_RESOURCE)
+
+        print('Checking VNA setup...')
+
+        if force_setup or not vna_tools.is_setup(znb):
+            vna_tools.setup_vna(znb, scale=scale or "linear")
+        else:
+            print("VNAは設定済みなのでsetupを省略します（再設定は --setup）")
+            if scale is not None:
+                vna_tools.set_display_scale(znb, scale)
+
+        print('VNA ready.')
+
+        # Kafka接続
+        print('\nConnecting to Kafka...')
+
+        consumer = create_consumer()
+
+        print('Kafka connected.')
+        print(f'Server : {KAFKA_SERVER}')
+        print(f'Topic  : {KAFKA_TOPIC}')
+        print('\nWaiting for frequency command...')
+
         while True:
             records = consumer.poll(timeout_ms=1000)
 
@@ -330,8 +342,10 @@ def run_controller(atc):
 
                         continue
 
-                    # Frequency Tuning
+                    # Frequency Tuning: 1指令につき1Runを確保（失敗時も番号は再利用しない）。
                     try:
+                        run_num, _ = run_number.get_run_directory()
+                        print(f"Run    : Run{run_num:06d}")
                         final_f0 = (
                             tune_piezo(
                                 atc=atc,
@@ -342,7 +356,7 @@ def run_controller(atc):
                                 max_iterations=10,
                                 wait_time=1.0,
                                 probe_steps=10,
-                                save_callback=save_vna_data,
+                                save_callback=partial(save_vna_data, run_num=run_num),
                                 notify_callback=notify_slack,
                             )
                         )
@@ -392,17 +406,21 @@ def run_controller(atc):
     except KeyboardInterrupt:
         print('\nFrequency Controller stopped by user.')
     finally:
-        print('\nClosing Kafka consumer...')
-
-        consumer.close()
-
-        print('Closing VNA...')
-
-        znb.close()
-        rm.close()
+        try:
+            if consumer is not None:
+                print('Closing Kafka consumer...')
+                consumer.close()
+        finally:
+            print('Closing VNA...')
+            vna_tools.disconnect_vna(znb, rm)
 
 # Main
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Kafka経由の周波数調整コントローラー")
+    parser.add_argument("--setup", action="store_true", help="設定済みでもVNAを再設定する")
+    parser.add_argument("--scale", type=str.lower, choices=("linear", "db", "swr"),
+                        default=None, help="VNAの表示形式（設定済みなら表示のみ変更）")
+    args = parser.parse_args()
     print('\n======================================')
     print('Starting Frequency Controller')
     print('======================================')
@@ -422,7 +440,7 @@ if __name__ == "__main__":
     print('ANC350 connected.')
 
     try:
-        run_controller(atc)
+        run_controller(atc, force_setup=args.setup, scale=args.scale)
     finally:
         print('\nClosing ANC350...')
 

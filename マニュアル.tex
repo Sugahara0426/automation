@@ -12,8 +12,8 @@
 \setlength{\parskip}{0.45em}
 % 更新時は版番号・更新日を変更し、下の更新履歴に行を追加する。
 % 内容の修正・追記では小数部を、大きな構成変更では整数部を更新する。
-\newcommand{\documentversion}{2.2}
-\newcommand{\documentupdated}{2026年11月6日}
+\newcommand{\documentversion}{2.3}
+\newcommand{\documentupdated}{2026年11月13日}
 \title{MuSEUM実験\\計測・制御プログラム操作マニュアル\\[0.5em]\large 第\documentversion 版}
 \author{}
 \date{最終更新：\documentupdated}
@@ -27,12 +27,29 @@
 2.0 & 2026年10月26日 & LaTeX版を作成。 \\
 2.1 & 2026年10月26日 & 表題と更新履歴の記載を修正。 \\
 2.2 & 2026年11月6日 & Linux直接接続・toolsによる個別操作に変更。最大反復10回、Tuning 0開始・完了PNGの表示、パワー制御の引数省略を反映。 \\
+2.3 & 2026年11月13日 & Run保存の統一、VNA設定省略・表示切替・3点マーカー・共通切断とCSV解析を追記。 \\
 \hline
 \end{tabular}
 \clearpage
 \tableofcontents
 \clearpage
 
+
+\section{データの保存先}
+
+\texttt{run\_number.py} と同じ場所の \texttt{data/} に保存する。
+ターミナルの起動場所には依存しない。
+
+\begin{command}
+data/YYYYMMDD/Run000001/           (平均CSV・調整時のPNG)
+data/YYYYMMDD/Run000001/raw_data/  (生データCSV)
+\end{command}
+
+1調整指令につき1Runとし、途中の測定も同じRunにまとめる。
+単独の測定実行は新しいRunになる。Run番号は各 \texttt{data/} 内で日付をまたいで連番とする。
+
+既存Runへの追加は番号を指定する。
+同名ファイルには \texttt{\_2} などを付け、既存データは上書きしない。
 
 \section{スイッチの切り替え：Switchcontrol.py}
 
@@ -111,6 +128,23 @@
 
 引数：ファイル名の末尾に付ける文字列
 
+通常は掃引条件とトレースを確認し、設定済みならセットアップを省略する。
+表示・マーカー・校正・出力パワーなどは確認対象外。
+設定済みでも再設定するには \texttt{--setup}、表示形式の指定には \texttt{--scale} を付ける。
+
+\begin{command}
+% python test_main.py TM110_check --setup --scale linear
+% python test_main.py TM110_check --scale db
+% python test_main.py TM110_check --scale swr
+\end{command}
+
+\texttt{linear}は線形、\texttt{db}はdB、\texttt{swr}はS11をSWR表示（S21は線形）。
+設定済みなら表示だけを変更する。指定を省略すると現在の表示を維持し、
+セットアップが必要な場合の既定値は線形。
+表示形式によらず、CSVの振幅は線形値で保存する。
+単独測定は平均CSVと生データCSVを保存し、PNGは自動作成しない。
+
+
 
 \section{VNAの個別操作：vna\_tools.py}
 
@@ -124,7 +158,7 @@
 
 >>> rm = pyvisa.ResourceManager('@py')
 
->>> znb = vna_tools.get_vna_resource(rm, 'TCPIP0::192.168.12.4::inst0::INSTR')
+>>> znb = vna_tools.get_vna_resource(rm, vna_tools.VNA_RESOURCE)
 
 \end{command}
 
@@ -142,6 +176,17 @@
 
 \end{itemize}
 
+表示だけを変える場合：
+\begin{command}
+>>> vna_tools.set_display_scale(znb, "db")
+\end{command}
+全設定をやり直す場合は \texttt{setup\_vna(znb, scale="db")} とする。
+設定・確認・測定で共通の設定表と読み出し関数を使うため、定義を重複させない。
+
+マーカー1=下限、2=中心、3=上限。
+TM110は1897.1 / 1897.4 / 1897.7 MHz、TM210は2565.6 / 2565.9 / 2566.2 MHz。
+旧設定に新マーカーを反映する初回は \texttt{--setup} で再設定する。
+
 \subsection{全4chを各10回測定し、CSVを保存する}
 
 \begin{command}
@@ -149,6 +194,19 @@
 >>> csv_path = vna_tools.measure_and_save(znb)
 
 \end{command}
+
+VNAとpiezoの測定を同じRunへ保存する場合（両機器に接続済み）：
+\begin{command}
+>>> import run_number
+>>> import piezo_tools
+>>> run_num, run_dir = run_number.get_run_directory()
+>>> csv_path = vna_tools.measure_and_save(znb, "check", run_num=run_num)
+>>> means = piezo_tools.measure_and_save(atc, "check", run_num=run_num)
+\end{command}
+
+既存Runへの追加は \texttt{run\_num=7} など番号を指定する。
+過去の日付のRunも検索する。同番号のRunフォルダが複数あればエラーにする。
+番号を省略すれば新Runになる。VNAの第3引数 \texttt{sub\_dir} はRun内のサブフォルダ指定。
 
 \subsection{現在のNarrow S11から、最小振幅の周波数を取得する}
 
@@ -170,11 +228,34 @@
 
 \begin{command}
 
->>> znb.close()
-
->>> rm.close()
+>>> vna_tools.disconnect_vna(znb, rm)
 
 \end{command}
+
+表示更新とローカル操作への復帰を試みてから接続を閉じる。
+\texttt{test\_main.py}とcontrollerも共通の終了処理を使い、例外時にも後片付けを試みる。
+
+\section{保存済みCSVの解析：find\_resonance.py}
+
+機器接続は不要。\texttt{combined}を含む平均CSVを使う（\texttt{raw} CSVは対象外）。
+Narrow S11の最小点を共鳴周波数とし、フィッティングは行わない。
+
+\begin{command}
+% python find_resonance.py
+CSV file path : /path/to/Run000001_153000_combined_check.csv
+\end{command}
+
+実行時の作業フォルダ内の \texttt{figures/CSV名/} に
+\texttt{110\_band.png}・\texttt{210\_band.png} を保存する。
+共鳴周波数と最小振幅を表示する。固定の目標値との比較は行わない。
+
+Pythonから保存先を指定する例：
+\begin{command}
+>>> from find_resonance import analyze
+>>> results = analyze("/path/to/combined.csv", fig_dir="analysis_results")
+\end{command}
+
+保存先の指定は関数引数。起動時のコマンドライン引数には対応していない。
 
 \section{Piezo調整}
 
@@ -217,6 +298,11 @@ Windows PCでの事前接続・初期化と、USBの差し替えは不要。
 
 \end{itemize}
 
+\texttt{--setup}・\texttt{--scale}も指定できる。
+\begin{command}
+% python frequency_controller.py --setup --scale db
+\end{command}
+
 \subsection{別タブでPythonを起動し、送信側を準備する}
 
 \subsection{python起動後}
@@ -236,6 +322,7 @@ Windows PCでの事前接続・初期化と、USBの差し替えは不要。
 \item 引数1：TM110 or TM210
 
 \item 引数2：目標周波数 ［kHz］
+\item \texttt{frequency\_command.py}を直接実行すると、例のTM110・1897400 kHzを実際に送信する。任意値の送信には上の関数呼び出しを使う。
 
 \end{itemize}
 
@@ -256,8 +343,10 @@ Windows PCでの事前接続・初期化と、USBの差し替えは不要。
 \item 完了したPNGは \texttt{tuning03\_final.png} などとなり、図にも(Final)を表示する。
 \end{itemize}
 
-各回の移動前にVNAを10回測定し、平均CSV・PNGをcontrollerと同じ場所の
-\texttt{data/YYYYMMDD/}、生データCSVをその中の \texttt{raw\_data/} に保存する。
+各回の移動前にVNAを10回測定し、平均CSV・PNGをコード一式の
+\texttt{data/YYYYMMDD/Run000001/}、生データCSVをその中の \texttt{raw\_data/} に保存する。
+1指令内の全tuningは同じRunにまとめ、次の指令は新Runにする。
+CSVには毎回両帯域のWide/Narrowを保存するが、両モードを調整済みという意味ではない。
 CSVにはfinalを付けない。ピエゾの位置・駆動設定は自動保存しない。
 controllerは駆動電圧・周波数を自動設定しないため、変更する場合は起動前に設定する。
 
@@ -355,7 +444,7 @@ axes=(1,)はTM110のみ。axesを省略するとTM110・TM210の両軸を戻す�
 >>> means = piezo_tools.measure_and_save(atc, suffix_arg="check")
 \end{command}
 
-実行フォルダの \texttt{data/YYYYMMDD/RunNNN/} に平均位置・駆動設定と生データのCSVを保存する。
+コード一式の \texttt{data/YYYYMMDD/Run000001/} に平均位置・駆動設定と生データのCSVを保存する。\texttt{run\_num}省略時は新Run。VNAとまとめる場合は同じ番号を指定する。
 
 \subsection{操作終了後、通信を閉じる}
 
@@ -533,6 +622,7 @@ TM110／TM210のどちらを指定しても、物理入力はTM110側に固定�
 \end{command}
 
 送信方法・周波数の単位・調整条件は通常版と同じ。
+\texttt{--setup}・\texttt{--scale}も使用できる。各一式の\texttt{data/}を使い、通常版とは別に採番する。
 保存するCSV・PNGの名前に1port\_input\_TM110が付き、図にも入力ポートを表示する。
 
 \end{document}

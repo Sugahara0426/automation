@@ -75,7 +75,7 @@ class ANC350(_anc350.ANC350):
             if attempt == retries - 1 and attempt > 0:
                 usb_reset()
             try:
-                self._connect(conn, timeout)
+                self._connect(conn, timeout, sync=attempt > 0)
                 return
             except (AttocubeError, ValueError) as e:
                 last_error = e
@@ -86,7 +86,7 @@ class ANC350(_anc350.ANC350):
                 time.sleep(0.5)
         raise AttocubeError("ANC350 に接続できませんでした: {!r}".format(last_error))
 
-    def _connect(self, conn, timeout):
+    def _connect(self, conn, timeout, sync=True):
         if isinstance(conn, int):
             # Ubuntu には libusb-0.1 が無いので libusb1 を明示する
             conn = (VID, PID, conn, EP_READ, EP_WRITE, "libusb1")
@@ -98,9 +98,11 @@ class ANC350(_anc350.ANC350):
         super(_anc350.ANC350, self).__init__(instr)
         self.open()
         _drain(self.instr)
-        self.set_value(0x000A, 0, 0)  # sync request
-        time.sleep(0.05)
-        _drain(self.instr)
+        if sync:
+            # 同期要求は再試行時のみ送る（初回接続の応答待ちを省く）。
+            self.set_value(0x000A, 0, 0)
+            time.sleep(0.05)
+            _drain(self.instr)
         self.get_hardware_id()
         self.enable_updates(False)
         _drain(self.instr)
